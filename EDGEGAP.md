@@ -4,7 +4,7 @@ This fork of [PurrNet-Incremental-Sample](https://github.com/PurrNet/PurrNet-Inc
 
 **Start** has two modes:
 
-- **Direct connection (default).** Clients connect to a server address and port. Use it to test locally first, then against a deployment you start from the Edgegap dashboard. No matchmaker needed.
+- **Direct connection (default).** Clients connect to a server address and port. Use it to test locally first, then against a deployment you start with the Edgegap API or the plugin. No matchmaker needed.
 - **Edgegap Matchmaker (optional, off by default).** Players click **Find Match**. The [Edgegap Matchmaker](https://docs.edgegap.com/learn/matchmaking) groups them, Edgegap starts a server near them, and every client connects to it automatically.
 
 In both modes the server stops its own Edgegap deployment once the match is empty, so idle servers don't cost money. The game client never holds an Edgegap API token.
@@ -24,7 +24,8 @@ The upstream game is unchanged, apart from one fix (see [Upstream changes](#upst
 | `Assets/Edgegap/EdgegapMatchmakingClient.cs`, `EdgegapMatchmakingDTOs.cs` | Matchmaker mode only. Creates a ticket, waits for `HOST_ASSIGNED`, then connects to the server's public IP and external port. |
 | `Assets/Edgegap/Editor/EdgegapPluginBuild.cs` | Command-line entry point for the plugin's **Build server** (scripted tests, CI): `Unity -batchmode -projectPath . -executeMethod EdgegapPluginBuild.BuildServer -logFile build-server.log`. Same output, `Builds/EdgegapServer/`. |
 | `.dockerignore` | The plugin builds the image with the project root as Docker context. This file sends only `Builds/EdgegapServer/` to Docker instead of the whole project. |
-| `matchmaker-config.json` | Matchmaker configuration to upload in the dashboard. |
+| `matchmaker-config.json` | Matchmaker configuration, used by `scripts/edgegap-setup`. |
+| `scripts/edgegap-setup.ps1`, `scripts/edgegap-setup.sh` | Set up the Edgegap side through the API: registry, image push, app version, matchmaker. See [Set up with the API](#set-up-with-the-api). |
 | `Packages/manifest.json` | Adds the [Edgegap Unity plugin](https://github.com/edgegap/buildtool-unity-plugin) (`com.edgegap.unity-servers-plugin`, `#3.2.2`), which builds, containerizes, uploads and deploys the server from **Tools → Edgegap Server Hosting**, and `com.edgegap.unity-sdk` pinned to `3.5.5`, and pins PurrNet to `v1.22.0-beta.11` instead of its `dev` branch. See [Package versions](#package-versions). |
 
 ## Requirements
@@ -54,11 +55,13 @@ Play mode in the Editor still works as upstream: it starts a host, and a ParrelS
 
 Still in the plugin window:
 
-1. **Upload to Edgegap**: enter an **Application Name** (for example `purrnet-incremental`), then **Upload image and Create app version**. The plugin pushes the image to your Edgegap registry, creates the application if needed, and opens the dashboard's version form with the image and tag filled in. On that form:
-   - **Port:** replace the form's default port with name `gameport`, port `7777`, protocol **UDP**.
-   - **Registry credentials:** if the form asks for them, use the username and token from the dashboard's **Container Registry** page. Without them, deployments fail to pull the image.
-   - Keep the version name the plugin proposes (the image tag), and save.
-2. **Deploy a Server on Edgegap**: pick the application and version, then **Deploy to cloud**. When it's ready, open the deployment in the dashboard and note its host (`<id>.pr.edgegap.net`) and the external port of `gameport`.
+1. Push the image and create the app version with the API script (see [Set up with the API](#set-up-with-the-api)):
+   ```powershell
+   $env:EDGEGAP_API_TOKEN = "token <your API token>"
+   ./scripts/edgegap-setup.ps1 -Image purrnet-incremental:<tag> -Only registry
+   ```
+   `<tag>` is the tag the plugin's **Containerize with Docker** step printed. The script pushes with short-lived registry credentials, creates the application and a version named with the UTC time, and adds the port `gameport` `7777` **UDP**.
+2. **Deploy a Server on Edgegap**: in the plugin, pick the application and version, then **Deploy to cloud**. When it's ready, note the host (`<id>.pr.edgegap.net`) and the external port of `gameport` (plugin window, or `GET /v1/status/<request_id>`).
 3. Start two clients, enter that host and port in the connect panel, and click **Connect**.
 
 Once both players leave, the server stops its own deployment after 30 s. **Stop last deployment** in the plugin stops it right away.
@@ -67,16 +70,51 @@ Once both players leave, the server stops its own deployment after 30 s. **Stop 
 
 The matchmaker is off by default. Turn it on once direct connection works:
 
-1. In `matchmaker-config.json`, set `application.name` and `version` to your application and version.
-2. Dashboard → **Matchmaker** → **Create Matchmaker** → upload the file → **Create and Start**.
-3. Select `Assets/Edgegap/Resources/EdgegapSettings.asset`. Tick **Use Edgegap Matchmaker**, then paste the matchmaker's **API URL** into **Matchmaker Url** and its **Auth Token** into **Matchmaker Auth Token**. **Profile** is the profile name from `matchmaker-config.json` (`casual`); change it if you rename the profile, or add your own to a shared matchmaker. The Auth Token is meant for game clients: it only allows matchmaking calls and gives no access to your Edgegap account.
-4. Rebuild the client, start it twice and click **Find Match** in both. The status goes through searching → match found → joining → connected, and both players land on the same server.
+1. Run `./scripts/edgegap-setup.ps1 -Only matchmaker -Tag <version name>` (or the `.sh` version). It creates a free matchmaker from `matchmaker-config.json`, using your application and version, starts it, and prints its **URL** and **Auth Token**.
+2. Select `Assets/Edgegap/Resources/EdgegapSettings.asset`. Tick **Use Edgegap Matchmaker**, then paste the printed URL into **Matchmaker Url** and the Auth Token into **Matchmaker Auth Token**. **Profile** is the profile name from `matchmaker-config.json` (`casual`); change it if you rename the profile, or add your own to a shared matchmaker. The Auth Token is meant for game clients: it only allows matchmaking calls and gives no access to your Edgegap account.
+3. Rebuild the client, start it twice and click **Find Match** in both. The status goes through searching → match found → joining → connected, and both players land on the same server.
 
 The `casual` profile matches 2 to 4 players.
 
 **Playing alone:** the profile lowers `min_team_size` to 1 after 20 s, and tickets expire after 30 s (`ticket_expiration_period`). With the earlier shape (`"30"` expansion to 1, 5-minute expiration) on matchmaker 3.3.2, a lone ticket in Edgegap's FishNet sample was only given a server around its expiry, so the expiration is now 30 s to keep that wait short. If no server comes before the ticket expires, the panel shows "No match found in time, try again." To play alone, use direct connection, or test the matchmaker with two clients.
 
 **Known limitation:** the server does not check that a connecting player holds a matchmaker ticket for this match, so anyone who learns the server address can join. Deployments stop themselves when no one joins or everyone leaves, which limits cost. Before production, validate each player against the match's tickets (`MM_TICKET_IDS` / the matchmaker API) or an auth token.
+
+## Set up with the API
+
+`scripts/edgegap-setup.ps1` (Windows, PowerShell) and `scripts/edgegap-setup.sh` (bash, needs `curl` and `jq`) do the Edgegap side through the API, with an API token from **User Settings → Tokens**:
+
+```powershell
+$env:EDGEGAP_API_TOKEN = "token <your API token>"
+./scripts/edgegap-setup.ps1 -Image purrnet-incremental:<tag>
+```
+
+```bash
+export EDGEGAP_API_TOKEN="token <your API token>"
+./scripts/edgegap-setup.sh --image purrnet-incremental:<tag>
+```
+
+It creates your container registry if needed, signs in with a short-lived credential (deleted after the push), pushes the image, creates the application `purrnet-incremental` and a version named with the UTC time (`gameport` 7777 UDP), then creates the free matchmaker `purrnet-incremental` from `matchmaker-config.json`, starts it, and prints the URL and token. It is safe to run again: it reuses what exists. `-Delete` removes the matchmaker. Options: `-App`, `-Name`, `-Tag`, `-Only registry|matchmaker`.
+
+The same calls with curl:
+
+```bash
+API=https://api.edgegap.com; H="authorization: $EDGEGAP_API_TOKEN"
+# registry (idempotent) and a short-lived credential
+curl -X POST $API/v3/container-registry -H "$H"
+curl -X POST $API/v3/container-registry/short-lived-credentials -H "$H" -H 'content-type: application/json' -d '{"label":"purrnet"}'
+#   -> docker login registry.edgegap.com --username <username> --password-stdin  (secret on stdin), docker push, then:
+curl -X DELETE $API/v3/container-registry/short-lived-credentials/<id> -H "$H"
+# application and version
+curl -X POST $API/v1/app -H "$H" -H 'content-type: application/json' -d '{"name":"purrnet-incremental","is_active":true,"image":"<base64 icon>"}'
+curl -X POST $API/v1/app/purrnet-incremental/version -H "$H" -H 'content-type: application/json' -d '{"name":"<tag>","docker_repository":"registry.edgegap.com","docker_image":"<project>/purrnet-incremental","docker_tag":"<tag>","registry_profile":"Edgegap","req_cpu":1024,"req_memory":2048,"req_video":0,"max_duration":60,"ports":[{"port":7777,"protocol":"UDP","to_check":true,"tls_upgrade":false,"name":"gameport"}]}'
+# matchmaker: config = matchmaker-config.json without "version"
+curl -X POST $API/v3/managed-services/matchmaking/instances -H "$H" -H 'content-type: application/json' -d '{"name":"purrnet-incremental","config":{...},"tier":"free","location":null,"service_version":"3.3.3"}'
+curl -X POST $API/v3/managed-services/matchmaking/instances/<id>/start -H "$H"
+curl $API/v3/managed-services/matchmaking/instances/<id>/access -H "$H"   # url + token
+```
+
+You can also do these steps in the [Edgegap dashboard](https://app.edgegap.com).
 
 ## Command-line options
 
@@ -100,7 +138,7 @@ Game.exe -screen-fullscreen 0 -edgegapAddress 1a2b3c4d5e6f.pr.edgegap.net -edgeg
 
 ## Shipping a new server build
 
-In the plugin, **Upload to Edgegap → Rebuild from Source** builds the server, containerizes it with a fresh timestamp tag and pushes it, then opens the version form again: add the `gameport` port and save. If you use the matchmaker: **Stop → Edit** `application.version` **→ Start**.
+In the plugin, **Containerize with Docker** builds the image with a fresh timestamp tag. Then run `./scripts/edgegap-setup.ps1 -Image purrnet-incremental:<tag>` to push it and create the matching version. If you use the matchmaker, delete it with `-Delete` and run the script again, so the new instance points to the new version.
 
 For CI, [edgegap/deploy-action](https://github.com/edgegap/deploy-action) creates the new version from an existing one, smoke-tests it and promotes it.
 
